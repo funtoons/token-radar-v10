@@ -11,17 +11,23 @@ const age = (d) => d === null ? 'no listing date' : d >= 365 ? `${(d / 365).toFi
 const state = { tab: 'board', pill: 'all', tier: 'all', cap: R.meta.plan.cap, drop: R.meta.plan.dropShare * 100,
   weeks: R.meta.plan.horizonWeeks, q: '', cat: 'all', chain: 'all', sort: 'rank', detail: null };
 
-// farmMath mirrors lib/model.ts: expected drop pro-rata by TVL, minus gas and
-// T-bill carry; worth farming only above the $25/hour hurdle.
+// farmMath mirrors lib/model.ts: expected drop pro-rata by TVL, minus gas
+// (~14 tx on the cheapest chain), round-trip swap bps, and T-bill carry net
+// of the yield the deposit itself earns (assumed APY per category, printed
+// in the detail view); worth farming only above the $25/hour hurdle.
 function farmMath(r) {
   const effCap = Math.min(state.cap, 0.001 * r.tvl);
   const drop = (effCap / r.tvl) * (state.drop / 100) * r.ifLaunch * r.odds;
-  const fees = r.gas * 14;
-  const carry = effCap * R.meta.plan.tbill * (state.weeks / 52);
+  const gasFees = r.gas * 14;
+  const swapFees = effCap * ((r.swapBps ?? 4) / 10000);
+  const fees = gasFees + swapFees;
+  const carryGross = effCap * R.meta.plan.tbill * (state.weeks / 52);
+  const yieldEarned = effCap * (r.yieldApy ?? 0) * (state.weeks / 52);
+  const carry = carryGross - yieldEarned;
   const net = drop - fees - carry;
   const perHour = net / (0.75 + (10 / 60) * state.weeks);
   const verdict = net > 0 && perHour >= R.meta.plan.hurdlePerHour ? 'Worth farming' : net > 0 ? 'Marginal' : 'Skip';
-  return { drop, fees, carry, net, perHour, verdict };
+  return { drop, fees, gasFees, swapFees, carry, carryGross, yieldEarned, net, perHour, verdict };
 }
 const vClass = (v) => v === 'Worth farming' ? 'v-worth' : v === 'Marginal' ? 'v-marg' : 'v-skip';
 
@@ -32,8 +38,9 @@ function header() {
     <div class="meta">DefiLlama snapshot <b>${R.meta.asOf}</b> · ${R.meta.total} protocols ≥ $5M TVL<br>
     Model refitted from this snapshot · checksum <b>${R.meta.checksum}</b></div>`;
   $('#foot').textContent = `Implied value is this entry's own claim, not make.fun's. Snapshot ${R.meta.asOf}, ` +
-    `watchlist floor ${money(R.meta.floor)}. Gas at typical per-transaction fees on each protocol's cheapest chain ` +
-    `(Solana $0.25, L2s $0.40–$0.60, Ethereum $3); hands-on 45 min setup + exit, then 10 min/week.`;
+    `watchlist floor ${money(R.meta.floor)}. Farm costs: gas ~14 tx on the cheapest chain at typical fees ` +
+    `(Polygon $0.03, Base/Optimism $0.05, Arbitrum/BSC $0.08, Solana $0.02, Ethereum $2.50), swap 4–30 bps round trip by category, ` +
+    `T-bill carry net of assumed deposit yield (0–3.5% APY by category, printed per row); hands-on 45 min setup + exit, then 10 min/week.`;
 }
 
 function stats() {
@@ -171,7 +178,7 @@ function board() {
     <td class="num">${money(r.ifLaunch)}<div class="sub2">×${r.multiple.toFixed(3)} TVL</div></td>
     <td class="num"><b>${money(r.implied)}</b><div class="sub2">${money(r.lo50)}–${money(r.hi50)} · P10–P90 ${money(r.lo80)}–${money(r.hi80)}</div></td>
     <td class="num"><span class="${vClass(r.fm.verdict)}">${r.fm.verdict} ${money(r.fm.net)}</span>
-      <div class="sub2">drop ${money(r.fm.drop)} · fees ${money(r.fm.fees + r.fm.carry)}</div></td>
+      <div class="sub2">drop ${money(r.fm.drop)} · gas+swap ${money(r.fm.fees)} · net carry ${money(r.fm.carry)}</div></td>
     <td class="num">${money(r.fm.perHour)}</td></tr>`).join('');
   return `${controls()}
   <p class="summary"><b>${rows.length} of ${R.rows.length} rows</b> · ${money(R.stats.totalTvl)} TVL ·
@@ -207,7 +214,10 @@ function detail(slug) {
   ${r.peers.map((p) => `<tr><td>${esc(p.name)}</td><td class="num">${money(p.tvl)}</td><td class="num">${money(p.mcap)}</td><td class="num">×${p.multiple.toFixed(3)}</td></tr>`).join('')}</table>
   <h3>Farm plan · <span class="${vClass(fm.verdict)}">${fm.verdict}</span></h3>
   <p>Plan cap ${money(state.cap)}, drop share ${state.drop.toFixed(1)}%, horizon ${state.weeks} weeks:
-  expected drop ${money(fm.drop)}, gas ${money(fm.fees)}, T-bill carry ${money(fm.carry)},
+  expected drop ${money(fm.drop)} minus gas ${money(fm.gasFees)} (14 tx × $${r.gas.toFixed(2)} on ${esc(r.chain)}),
+  swap/conversion ${money(fm.swapFees)} (${r.swapBps} bps round trip), and net carry ${money(fm.carry)}
+  (T-bill ${(R.meta.plan.tbill * 100).toFixed(1)}% = ${money(fm.carryGross)} forgone, minus assumed deposit yield
+  ${(r.yieldApy * 100).toFixed(1)}% APY = ${money(fm.yieldEarned)} earned while farming):
   net <b>${money(fm.net)}</b> = <b>${money(fm.perHour)}/hour</b> of hands-on time (hurdle $${R.meta.plan.hurdlePerHour}/hour).
   Change the plan controls on the board and this verdict moves with them.</p>
   <ol>${r.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
@@ -245,8 +255,14 @@ function model() {
   no exchange prefix, no version marker (${R.accounting.ranked} rows). Priced comps = records a token with market
   cap &gt; 0 outside the excluded categories (${R.accounting.comps}). Odds peers = ranked rows plus protocols that
   record a token and a listing date. Off-list = above the ${money(R.meta.floor)} floor but not on the watchlist,
-  which the snapshot attributes to a parent protocol it does not name. Farm verdict clears T-bill carry
-  (${(R.meta.plan.tbill * 100).toFixed(1)}%) plus a $${R.meta.plan.hurdlePerHour}/hour hurdle, net of gas.</p></section>`;
+  which the snapshot attributes to a parent protocol it does not name. Farm verdict: expected drop minus gas
+  (14 tx on the cheapest chain; Polygon $0.03, Base $0.05, Arbitrum/BSC $0.08, Solana $0.02, Ethereum $2.50),
+  minus swap/conversion (4 bps stablecoin deposit to 30 bps DEX, round trip), minus T-bill carry
+  (${(R.meta.plan.tbill * 100).toFixed(1)}%) net of assumed deposit yield by category (lending/yield/curators 3.0%,
+  RWA 3.5%, allocator/basis/staking 2.5%, restaking/collateral/insurance 1.5%, else 0 — the snapshot has no
+  yield data, so these are stated assumptions at or under the T-bill rate), then a $${R.meta.plan.hurdlePerHour}/hour
+  hurdle on hands-on time. Most top rows still read Skip: at a 5% drop share their expected drop does not cover
+  even net carry, and the board says so instead of dressing it up.</p></section>`;
 }
 
 function render() {

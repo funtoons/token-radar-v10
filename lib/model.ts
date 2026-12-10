@@ -230,27 +230,61 @@ function oddsMetrics(test: Protocol[], pred: number[]): { brier: number; auc: nu
 // A plan puts `cap` dollars into the protocol for `horizon` weeks. If a token
 // launches and `dropShare` of its value goes to farmers pro-rata by TVL, the
 // plan's expected drop is cap/TVL * dropShare * if-it-launches value * odds.
-// Costs: gas on the protocol's cheapest chain plus T-bill carry on the cap.
-// Worth farming only if net of fees clears a $25/hour hurdle on hands-on time.
+// Costs, all printed on the dashboard: gas for ~14 transactions on the
+// protocol's cheapest chain at typical per-transaction fees (L2s and Solana
+// cost cents, Ethereum mainnet dollars), a round-trip swap/conversion fee in
+// bps of the cap, and T-bill carry on the cap net of the yield the deposited
+// capital itself earns in yield-bearing categories (assumed APY below, always
+// at or under the T-bill rate; non-yield categories earn nothing).
+// Worth farming only if net of all costs clears a $25/hour hurdle.
 export const PLAN = { cap: 10000, dropShare: 0.05, horizonWeeks: 12, tbill: 0.043, hurdlePerHour: 25 };
 const GAS: Record<string, number> = {
-  Ethereum: 3.0, Solana: 0.25, Base: 0.4, Arbitrum: 0.45, Optimism: 0.4, Polygon: 0.3,
-  BSC: 0.35, Avalanche: 0.5, Hyperliquid: 0.3, Monad: 0.3, Berachain: 0.4, Sui: 0.3, Aptos: 0.3,
+  Ethereum: 2.5, Tron: 1.2, Bitcoin: 1.5, Cardano: 0.3, Avalanche: 0.1,
+  Binance: 0.08, BSC: 0.08, Arbitrum: 0.08, Berachain: 0.08, Linea: 0.08,
+  Scroll: 0.08, 'zkSync Era': 0.08, Cronos: 0.08, Base: 0.05, Optimism: 0.05,
+  'Hyperliquid L1': 0.05, Hyperliquid: 0.05, Monad: 0.05, Starknet: 0.05,
+  Litecoin: 0.05, Doge: 0.05, Filecoin: 0.05, Flow: 0.05, Klaytn: 0.05,
+  Polygon: 0.03, Sonic: 0.03, Mantle: 0.03, Sei: 0.03, Fantom: 0.03, Ink: 0.03,
+  Unichain: 0.03, 'World Chain': 0.03, Blast: 0.05, Taiko: 0.05, Mode: 0.03,
+  Solana: 0.02, Sui: 0.02, Aptos: 0.02, Near: 0.02, Celo: 0.02, Stellar: 0.01,
+  Algorand: 0.01, Ripple: 0.01, Zcash: 0.01,
 };
-const gasOf = (p: Protocol) => Math.min(...p.chains.map((c) => GAS[c] ?? 0.6), 3.0);
-const cheapestChain = (p: Protocol) => [...p.chains].sort((a, b) => (GAS[a] ?? 0.6) - (GAS[b] ?? 0.6))[0] ?? 'Ethereum';
+const gasOf = (p: Protocol) => Math.min(...p.chains.map((c) => GAS[c] ?? 0.25), 2.5);
+const cheapestChain = (p: Protocol) => [...p.chains].sort((a, b) => (GAS[a] ?? 0.25) - (GAS[b] ?? 0.25))[0] ?? 'Ethereum';
 const TX_COUNT = 14; // setup + weekly touches over the horizon
+// Assumed APY the plan capital earns while deposited, by category. The
+// snapshot carries no yield data, so these are stated assumptions, kept at
+// or below the T-bill rate; anything unlisted earns 0.
+const YIELD_APY: Record<string, number> = {
+  Lending: 0.03, Yield: 0.03, 'Yield Aggregator': 0.03, 'Risk Curators': 0.03,
+  'Uncollateralized Lending': 0.03, RWA: 0.035, 'Onchain Capital Allocator': 0.025,
+  'Basis Trading': 0.025, 'Staking Pool': 0.025, CeDeFi: 0.025,
+  'Leveraged Farming': 0.025, Farm: 0.025, Restaking: 0.015,
+  'Collateral Markets': 0.015, Insurance: 0.015,
+};
+// Round-trip swap/conversion cost in bps of the cap: trading venues charge a
+// real swap fee both ways; a stablecoin deposit mostly pays conversion spread.
+const SWAP_BPS: Record<string, number> = {
+  Dexs: 30, Derivatives: 20, 'Leveraged Farming': 30, 'Liquidity Manager': 30,
+  'Prediction Market': 10, 'Basis Trading': 10,
+};
+export const yieldApyOf = (cat: string | null) => YIELD_APY[cat ?? ''] ?? 0;
+export const swapBpsOf = (cat: string | null) => SWAP_BPS[cat ?? ''] ?? 4;
 export function farmMath(tvl: number, ifLaunch: number, odds: number, gas: number,
-  cap: number, dropShare: number, weeks: number) {
+  cap: number, dropShare: number, weeks: number, category: string | null = null) {
   const effCap = Math.min(cap, 0.001 * tvl); // a plan never exceeds 0.1% of the protocol's TVL
   const expectedDrop = (effCap / tvl) * dropShare * ifLaunch * odds;
-  const fees = gas * TX_COUNT;
-  const carry = effCap * PLAN.tbill * (weeks / 52);
+  const gasFees = gas * TX_COUNT;
+  const swapFees = effCap * (swapBpsOf(category) / 10000);
+  const fees = gasFees + swapFees;
+  const carryGross = effCap * PLAN.tbill * (weeks / 52);
+  const yieldEarned = effCap * yieldApyOf(category) * (weeks / 52);
+  const carry = carryGross - yieldEarned; // net carry: T-bill forgone minus deposit yield
   const net = expectedDrop - fees - carry;
   const hours = 0.75 + (10 / 60) * weeks;
   const perHour = net / hours;
   const verdict = net > 0 && perHour >= PLAN.hurdlePerHour ? 'Worth farming' : net > 0 ? 'Marginal' : 'Skip';
-  return { expectedDrop, fees, carry, net, hours, perHour, verdict };
+  return { expectedDrop, fees, gasFees, swapFees, carry, carryGross, yieldEarned, net, hours, perHour, verdict };
 }
 
 const money = (x: number) => x >= 1e9 ? `$${(x / 1e9).toFixed(2)}B` : x >= 1e6 ? `$${(x / 1e6).toFixed(1)}M`
@@ -278,7 +312,7 @@ function farmSteps(p: Protocol, gas: number, verdict: string): string[] {
   };
   const main = action[cat] ?? `Use ${p.name} (${cat}) on ${chain} with a real position sized to the plan cap, and repeat a small action weekly so the wallet shows sustained use.`;
   return [
-    `Set up a fresh wallet, fund it on ${chain} (cheapest of its ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}), and budget about $${(gas * TX_COUNT).toFixed(2)} of gas for roughly ${TX_COUNT} transactions over 12 weeks.`,
+    `Set up a fresh wallet, fund it on ${chain} (cheapest of its ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}), and budget about $${(gas * TX_COUNT).toFixed(2)} of gas for roughly ${TX_COUNT} transactions over 12 weeks, plus ${swapBpsOf(p.category)} bps round-trip swap/conversion on the amount you put in.`,
     main,
     `Size the position near the $10,000 plan cap only if the verdict is worth farming; this row currently reads "${verdict}", so scale down or skip if it does not clear the $25/hour hurdle.`,
     `Stay for the full 12-week horizon: 45 minutes of setup plus about 10 minutes a week to claim, compound or rebalance, and screenshot balances monthly.`,
@@ -395,7 +429,7 @@ export function buildRadar(snap: Snapshot) {
     const ifLaunch = Math.pow(10, predictLogCap(valueFit, p, asOf, placebo));
     const odds = predictOdds(oddsFit, p, asOf, placebo, watch, floor);
     const gas = gasOf(p);
-    const fm = farmMath(p.tvl_usd, ifLaunch, odds, gas, PLAN.cap, PLAN.dropShare, PLAN.horizonWeeks);
+    const fm = farmMath(p.tvl_usd, ifLaunch, odds, gas, PLAN.cap, PLAN.dropShare, PLAN.horizonWeeks, p.category);
     const tier = watch.has(p.slug) ? 'watchlist' : p.tvl_usd >= floor ? 'off-list' : 'early';
     const peersNear = [...comps]
       .sort((a, b) => Math.abs(Math.log(a.tvl_usd / p.tvl_usd)) - Math.abs(Math.log(b.tvl_usd / p.tvl_usd)))
@@ -409,7 +443,9 @@ export function buildRadar(snap: Snapshot) {
       lo80: ifLaunch * odds * band.p10, hi80: ifLaunch * odds * band.p90,
       multiple: ifLaunch / p.tvl_usd, catOffset: valueFit.catOffset.get(p.category ?? '—') ?? 0,
       gas, chain: cheapestChain(p), verdict: fm.verdict, net: fm.net, perHour: fm.perHour,
-      expectedDrop: fm.expectedDrop, fees: fm.fees, carry: fm.carry, peers: peersNear,
+      yieldApy: yieldApyOf(p.category), swapBps: swapBpsOf(p.category),
+      expectedDrop: fm.expectedDrop, fees: fm.fees, gasFees: fm.gasFees, swapFees: fm.swapFees,
+      carry: fm.carry, carryGross: fm.carryGross, yieldEarned: fm.yieldEarned, peers: peersNear,
       steps: farmSteps(p, gas, fm.verdict),
     };
   }).sort((a, b) => b.implied - a.implied);
