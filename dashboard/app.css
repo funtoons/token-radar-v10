@@ -68,3 +68,33 @@ table{border-collapse:collapse;width:100%}
 .back{font:inherit;background:var(--navy);color:#fff;border:none;padding:5px 12px;border-radius:6px;cursor:pointer}
 footer{padding:12px 18px;color:var(--mut);font-size:11px;max-width:1440px;margin:0 auto}
 @media(max-width:900px){.stats{grid-template-columns:repeat(2,1fr)}.grid3{grid-template-columns:1fr}}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:7px}
+.dhead{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-top:8px}
+.dhead h2{margin:0;font-size:24px;font-family:Georgia,serif}
+.impliedbox{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 14px;text-align:right;min-width:280px}
+.impliedbox .k{font-size:9.5px;letter-spacing:1.1px;color:var(--mut);font-weight:700}
+.impliedbox .v{font-size:24px;font-weight:800;line-height:1.1}
+.impliedbox .d{font-size:10.5px;color:var(--mut);line-height:1.35}
+.ev td.evd{color:var(--mut);font-size:10.5px;white-space:normal}
+.ev tr.tot td{background:#f3ecd9;font-weight:700}
+.scatter{width:100%;height:auto;display:block}
+.scatter .gl{stroke:#e8e0cc;stroke-width:1}
+.scatter .ax{font-size:10px;fill:var(--mut)}
+.scatter .band{fill:#b9d2ae;opacity:.45}
+.scatter .fit{stroke:var(--teal);stroke-width:2}
+.scatter .dot2{fill:#8a8a7a;opacity:.55}
+.scatter .me{fill:none;stroke:var(--red);stroke-width:2.2}
+.scatter .me2{fill:var(--red)}
+.scatter .melab{font-size:11px;font-weight:700;fill:var(--red)}
+.sens td.cellpos{background:#e7f0e4;color:var(--teal);font-weight:700}
+.sens td.cellneg{background:#f9e9e4;color:var(--red)}
+.plan td{vertical-align:top}
+.plan td:nth-child(3){white-space:normal;min-width:420px}
+@media(max-width:900px){.grid2{grid-template-columns:1fr}}
+
+.grid2 .panel{padding:5px 10px}
+.grid2 .ev td,.grid2 .ev th{padding:1px 5px 1px 0;font-size:11px;line-height:1.28}
+.plan td,.plan th{padding:1.5px 6px 1.5px 0;font-size:11px;line-height:1.28}
+.dhead{margin-top:5px}.dhead h2{font-size:21px}
+.impliedbox{padding:4px 12px}.impliedbox .v{font-size:20px}
+.grid2 .note{margin-top:3px;font-size:10.5px;line-height:1.3}

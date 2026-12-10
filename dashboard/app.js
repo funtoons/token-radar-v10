@@ -17,9 +17,9 @@ const state = { tab: 'board', pill: 'all', tier: 'all', cap: R.meta.plan.cap, dr
 // T-bill carry (net of assumed deposit yield) also clears $25/hour;
 // Marginal covers gas+swap but not carry plus the hurdle; Skip covers
 // neither. Drop share default is a conservative 5%.
-function farmMath(r) {
-  const effCap = Math.min(state.cap, 0.001 * r.tvl);
-  const drop = (effCap / r.tvl) * (state.drop / 100) * r.ifLaunch * r.odds;
+function farmMath(r, cap = state.cap, dropPct = state.drop) {
+  const effCap = Math.min(cap, 0.001 * r.tvl);
+  const drop = (effCap / r.tvl) * (dropPct / 100) * r.ifLaunch * r.odds;
   const gasFees = r.gas * 14;
   const swapFees = effCap * ((r.swapBps ?? 4) / 10000);
   const fees = gasFees + swapFees;
@@ -31,7 +31,7 @@ function farmMath(r) {
   const hours = 0.75 + (10 / 60) * state.weeks;
   const perHour = net / hours;
   const verdict = netAfterCarry > 0 && netAfterCarry / hours >= R.meta.plan.hurdlePerHour ? 'Worth farming' : net > 0 ? 'Marginal' : 'Skip';
-  return { drop, fees, gasFees, swapFees, carry, carryGross, yieldEarned, net, netAfterCarry, perHour, verdict };
+  return { effCap, drop, fees, gasFees, swapFees, carry, carryGross, yieldEarned, net, netAfterCarry, hours, perHour, verdict };
 }
 const vClass = (v) => v === 'Worth farming' ? 'v-worth' : v === 'Marginal' ? 'v-marg' : 'v-skip';
 
@@ -193,40 +193,180 @@ function board() {
   <tbody>${body || '<tr><td colspan="10">No rows match these filters.</td></tr>'}</tbody></table></div>`;
 }
 
+// ---- detail view: every figure traced, peers held out, farm priced ----
+function scatter(r) {
+  const W = 640, H = 198, L = 52, B = 26, T = 14, Rr = 12;
+  const xs = R.liveComps.map((c) => Math.log10(c.tvl));
+  const ys = R.liveComps.map((c) => Math.log10(c.mcap));
+  const x0 = Math.floor(Math.min(...xs, Math.log10(r.tvl))), x1 = Math.ceil(Math.max(...xs, Math.log10(r.tvl)));
+  const y0 = Math.floor(Math.min(...ys, Math.log10(r.implied))), y1 = Math.ceil(Math.max(...ys, Math.log10(r.ifLaunch)));
+  const X = (v) => L + ((Math.log10(v) - x0) / (x1 - x0)) * (W - L - Rr);
+  const Y = (v) => H - B - ((Math.log10(v) - y0) / (y1 - y0)) * (H - B - T);
+  const fit = (tvl) => Math.pow(10, R.coef.intercept + R.coef.size * Math.log(tvl / 1e8) + r.catOffset);
+  const tA = Math.pow(10, x0), tB = Math.pow(10, x1);
+  const band = `${X(tA)},${Y(fit(tA) * R.band.p75)} ${X(tB)},${Y(fit(tB) * R.band.p75)} ` +
+    `${X(tB)},${Y(fit(tB) * R.band.p25)} ${X(tA)},${Y(fit(tA) * R.band.p25)}`;
+  const grid = [];
+  for (let e = y0; e <= y1; e++) grid.push(`<line x1="${L}" y1="${Y(Math.pow(10, e))}" x2="${W - Rr}" y2="${Y(Math.pow(10, e))}" class="gl"/>
+    <text x="${L - 5}" y="${Y(Math.pow(10, e)) + 3}" class="ax" text-anchor="end">${money(Math.pow(10, e))}</text>`);
+  for (let e = x0; e <= x1; e++) grid.push(`<text x="${X(Math.pow(10, e))}" y="${H - 8}" class="ax" text-anchor="${e === x1 ? 'end' : 'middle'}">${money(Math.pow(10, e))}</text>`);
+  const dots = R.liveComps.map((c) => `<circle cx="${X(c.tvl).toFixed(1)}" cy="${Y(c.mcap).toFixed(1)}" r="2.4" class="dot2"/>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" class="scatter" role="img" aria-label="fitted multiple against priced comps">
+    ${grid.join('')}<polygon points="${band}" class="band"/>
+    <line x1="${X(tA)}" y1="${Y(fit(tA))}" x2="${X(tB)}" y2="${Y(fit(tB))}" class="fit"/>
+    ${dots}
+    <circle cx="${X(r.tvl)}" cy="${Y(r.ifLaunch)}" r="5.5" class="me"/>
+    <circle cx="${X(r.tvl)}" cy="${Y(r.implied)}" r="3.5" class="me2"/>
+    <text x="${Math.min(X(r.tvl) + 9, W - 190)}" y="${Y(r.ifLaunch) - 4}" class="melab">if it launches ${money(r.ifLaunch)}</text>
+    <text x="${Math.min(X(r.tvl) + 9, W - 190)}" y="${Y(r.implied) + 12}" class="melab">implied ${money(r.implied)}</text>
+    <text x="${W - Rr}" y="${T - 3}" class="ax" text-anchor="end">TVL → · market cap · band = P25–P75 · dots = ${R.liveComps.length} priced comps</text>
+  </svg>`;
+}
+
+const CAT_ACTION = {
+  'Prediction Market': 'Take small, real positions on liquid markets and hold through resolution; volume that risks money is what a points program can measure.',
+  'Risk Curators': 'Deposit USDC into a curated vault and leave it earning through a full epoch; curators reward depositors who stay.',
+  'Onchain Capital Allocator': 'Allocate USDC to a strategy vault, keep it open, and claim any points weekly so the activity is recorded.',
+  RWA: 'Buy a small tokenised-asset position and hold it; finish any issuer KYC before depositing more.',
+  Lending: 'Supply USDC, borrow a small amount against it, repay after a week; both sides of the market usually count.',
+  Dexs: 'Provide liquidity to a blue-chip pair and make a few organic swaps a week instead of wash-sized trades.',
+  Derivatives: 'Open a small hedged position and close it after several days; volume with real risk is what points measure.',
+  Yield: 'Deposit into a yield vault and auto-compound weekly; record the deposit hash for any future claim.',
+  'Yield Aggregator': 'Route the deposit into its highest-TVL vault and rebalance monthly, not daily.',
+  'Basis Trading': 'Run the delta-neutral basis position small first; funding can flip, so cap the notional.',
+  CDP: 'Mint a small stablecoin position against ETH collateral; keep the health factor above 2.0 at all times.',
+  Restaking: 'Restake a small amount and delegate to an operator; unbonding takes days, so size it as locked capital.',
+  Insurance: 'Buy or underwrite a small cover policy; underwriting capital usually earns the governance allocation.',
+  Payments: 'Send a few real payments and keep a working balance instead of a one-off test transfer.',
+  'Staking Pool': 'Stake and keep the receipt token in the same wallet; splitting wallets dilutes any per-wallet allocation.',
+};
+
 function detail(slug) {
   const r = R.rows.find((x) => x.slug === slug);
   if (!r) return '<p>Unknown protocol.</p>';
   const fm = farmMath(r);
-  const card = (k, v, d) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div><div class="d">${d}</div></div>`;
-  return `<button class="back" id="back">← Board</button>
-  <section class="detail"><h2>#${r.rank} ${esc(r.name)}</h2>
-  <div class="sub2">${esc(r.category)} · ${esc(r.chains.join(', '))} · tier ${r.tier} · bootstrap rank range ${r.rankLo}–${r.rankHi} ·
-  records no token in the ${R.meta.asOf} snapshot · no-token age ${age(r.ageDays)} · 7-day TVL ${pct(r.change7d)}</div>
-  <div class="dgrid">
-    ${card('TVL', money(r.tvl), `cheapest chain ${esc(r.chain)}, gas $${r.gas.toFixed(2)}/tx`)}
-    ${card('IF IT LAUNCHES', money(r.ifLaunch), `×${r.multiple.toFixed(3)} TVL · category offset ×${Math.pow(10, r.catOffset).toFixed(2)}`)}
-    ${card('TOKEN ODDS', `${Math.round(r.odds * 100)}%`, 'logistic peer model, held-out tested above')}
-    ${card('IMPLIED VALUE', money(r.implied), `P25–P75 ${money(r.lo50)}–${money(r.hi50)} · P10–P90 ${money(r.lo80)}–${money(r.hi80)}`)}
+  const s = R.stats, a = R.accounting;
+  const catF = Math.pow(10, r.catOffset);
+  const sizeMult = r.multiple / catF;
+  const badge = r.tier === 'watchlist' ? '<span class="badge b-watch">WATCHLIST</span>'
+    : r.tier === 'off-list' ? '<span class="badge b-off">OFF-LIST</span>' : '<span class="badge b-early">EARLY</span>';
+  const step = (label, mult, run, ev, cls = '') => `<tr class="${cls}"><td>${label}</td>
+    <td class="num">${mult}</td><td class="num"><b>${run}</b></td><td class="evd">${ev}</td></tr>`;
+  const howMade = `<table class="ev"><tr><th>STEP</th><th class="num">×</th><th class="num">RUNNING</th><th>EVIDENCE</th></tr>
+    ${step('TVL', '—', money(r.tvl), `snapshot figure; cheapest chain ${esc(r.chain)} at $${r.gas.toFixed(2)}/tx`)}
+    ${step('Size curve', `×${sizeMult.toFixed(3)}`, money(r.tvl * sizeMult),
+      `multiple ×${(Math.pow(10, R.coef.intercept) / 1e8).toFixed(3)} at $100M TVL, slope ${R.coef.size.toFixed(3)} on ln TVL · WF miss ×${s.wfMiss.toFixed(2)}, LOO ×${s.looMiss.toFixed(2)}`)}
+    ${step(`Category · ${esc(r.category)}`, `×${catF.toFixed(2)}`, money(r.ifLaunch),
+      `shrunk offset sum/(n+16), kept on both folds · P25–P75 ${money(r.lo50 / r.odds)}–${money(r.hi50 / r.odds)}`)}
+    ${step('= Value if a token launches', '—', money(r.ifLaunch), `${a.comps} priced comps fit the curve; this row was never in the fit`, 'tot')}
+    ${step('Token odds', `×${r.odds.toFixed(2)}`, money(r.implied),
+      `${s.peers} dated peers, base rate ${(s.baseRate * 100).toFixed(0)}% · Brier ${s.brier[0].toFixed(3)}/${s.brier[1].toFixed(3)}, AUC ${s.auc[0].toFixed(3)}/${s.auc[1].toFixed(3)} · age ${age(r.ageDays)}`)}
+    ${step('= Implied value', '—', money(r.implied), `rank #${r.rank}, bootstrap range ${r.rankLo}–${r.rankHi} in 200 refits · recomputed in browser`, 'tot')}
+    </table>
+    <p class="note">Tested, not used for value: 7-day growth, no-token age, chain count and the placebo each
+    failed the held-out rule on the cover — growth and age price the odds and the farm timing, not the cap.
+    Range measured ${R.rangeHonesty.measured50}% / ${R.rangeHonesty.measured80}% against its stated 50% / 80%.</p>`;
+  const peers = `<table class="ev"><tr><th>TOKEN</th><th>CATEGORY</th><th class="num">TVL</th>
+    <th class="num">MARKET CAP</th><th class="num">CAP/TVL</th><th class="num">HELD-OUT MODEL</th>
+    <th class="num">MISS</th><th class="num">DIST</th></tr>
+    ${r.peers.map((p) => `<tr><td><b>${esc(p.name)}</b></td><td>${esc(p.category)}</td>
+      <td class="num">${money(p.tvl)}</td><td class="num">${money(p.mcap)}</td>
+      <td class="num">×${p.multiple.toFixed(2)}</td><td class="num">${money(p.looCap)}</td>
+      <td class="num">×${p.miss.toFixed(2)} ${p.over ? 'over' : 'under'}</td>
+      <td class="num">${p.dist.toFixed(2)}</td></tr>`).join('')}</table>
+    <p class="note">Nearest priced peers by log-TVL distance (same category counts closer).
+    “Held-out model” is the leave-one-out prediction for that comp — the model never saw its cap when pricing it,
+    so the miss column is the honest error scale behind every range on the board.</p>`;
+  // sensitivity: net after T-bill carry, drop share x deposit
+  const shares = [2.5, 5, 7.5, 10], deposits = [1000, 5000, 10000, 25000];
+  const sens = `<table class="ev sens"><tr><th>DROP SHARE \\ DEPOSIT</th>
+    ${deposits.map((d) => `<th class="num">${d === state.cap ? 'PLAN ' : ''}${money(d)}</th>`).join('')}</tr>
+    ${shares.map((sh) => `<tr><td>${sh}%</td>${deposits.map((d) => {
+      const v = farmMath(r, d, sh).netAfterCarry;
+      return `<td class="num ${v >= 0 ? 'cellpos' : 'cellneg'}">${money(v)}</td>`;
+    }).join('')}</tr>`).join('')}</table>`;
+  // break-evens at the current plan, solved from the same formula
+  const unitDrop = (fm.effCap / r.tvl) * r.ifLaunch * r.odds; // drop at 100% share
+  const beShare = unitDrop > 0 ? (fm.fees + fm.carry) / unitDrop : Infinity;
+  const beOdds = unitDrop > 0 ? (fm.fees + fm.carry) / (unitDrop * (state.drop / 100) / r.odds) : Infinity;
+  const perCap = (state.drop / 100) * r.ifLaunch * r.odds / r.tvl
+    - (r.swapBps / 10000) - (R.meta.plan.tbill - r.yieldApy) * (state.weeks / 52);
+  const beDeposit = perCap > 0 ? fm.gasFees / perCap : Infinity;
+  const drops7 = R.rows.map((x) => x.change7d).filter((v) => v !== null).sort((x, y) => x - y);
+  const exitPct = drops7[Math.floor(drops7.length * 0.05)] ?? -15;
+  const farmVerdict = `<div class="big"><span class="${vClass(fm.verdict)}">${fm.verdict}</span></div>
+    <p class="note" style="margin-top:0">The modelled drop of ${money(fm.drop)} ${fm.net > 0 ? 'covers' : 'does not cover'}
+    gas+swap (${money(fm.fees)})${fm.netAfterCarry > 0 ? ' and' : ' but not'} the net T-bill carry (${money(fm.carry)})
+    on a ${money(fm.effCap)} plan deposit over ${state.weeks} weeks at ${state.drop.toFixed(1)}% drop share —
+    worth it only if the drop share or your size beats the plan. Move the board controls and this moves too.</p>
+    <table class="ev"><tr><th>AT RISK</th><th class="num">FEES</th><th class="num">MODELLED DROP</th>
+    <th class="num">NET OF FEES</th><th class="num">NET AFTER T-BILL</th><th class="num">HANDS-ON</th><th class="num">NET/HOUR</th></tr>
+    <tr><td>${money(fm.effCap)}</td><td class="num">${money(fm.fees)}</td><td class="num">${money(fm.drop)}</td>
+    <td class="num"><b>${money(fm.net)}</b></td><td class="num"><b>${money(fm.netAfterCarry)}</b></td>
+    <td class="num">${fm.hours.toFixed(2)}h</td><td class="num"><b>${money(fm.perHour)}</b></td></tr></table>
+    <p class="note">Fees: gas ${money(fm.gasFees)} (14 tx × $${r.gas.toFixed(2)} on ${esc(r.chain)}, its cheapest chain)
+    + swap/conversion ${money(fm.swapFees)} (${r.swapBps} bps round trip). Carry: T-bill
+    ${(R.meta.plan.tbill * 100).toFixed(1)}% forgone ${money(fm.carryGross)} minus assumed deposit yield
+    ${(r.yieldApy * 100).toFixed(1)}% APY earned ${money(fm.yieldEarned)}. Hands-on: 45 min setup + exit,
+    then 10 min/week. Deposit capped at 0.1% of TVL so one farmer cannot be the pool.</p>
+    <div class="big" style="font-size:12px">Sensitivity — net after T-bill by drop share and deposit (plan ${money(state.cap)}, ${state.weeks} weeks)</div>
+    ${sens}
+    <p class="note"><b>Break-evens:</b> pays after carry at a drop share of
+    ${isFinite(beShare) ? `${(beShare * 100).toFixed(1)}%` : 'more than 100%'} · at token odds of
+    ${isFinite(beOdds) ? `${(beOdds * 100).toFixed(0)}% (modelled ${(r.odds * 100).toFixed(0)}%)` : 'more than 100%'} ·
+    ${isFinite(beDeposit) ? `from a deposit of ${money(beDeposit)} at this size` : 'at no deposit size — per-dollar drop does not beat swap + carry'}.
+    <b>Exit trigger:</b> stop adding if TVL falls below ${money(r.tvl * (1 + exitPct / 100))}
+    (a 5th-percentile weekly drop, ${exitPct.toFixed(1)}%, across the board), if 7-day growth stays negative
+    three weeks running, or the moment a token is recorded — then it is a claim, not a farm.</p>`;
+  const action = CAT_ACTION[r.category] ||
+    `Use ${esc(r.name)} (${esc(r.category)}) with a real position sized to the plan cap, and repeat a small action weekly so the wallet shows sustained use.`;
+  const planRows = [
+    ['Day 1', `Set up a fresh wallet for ${esc(r.name)} only on ${esc(r.chain)}, its cheapest chain; keep the seed on a hardware wallet or offline. It is ${r.tier === 'watchlist' ? 'on the house watchlist' : r.tier === 'off-list' ? 'off-list — a parent may already trade, so size smaller' : 'an early row under the floor, so size smaller'}.`,
+      `~$${r.gas.toFixed(2)} gas`, '10 min', 1],
+    ['Day 1', `Verify ${esc(r.name)} on its DefiLlama page (slug ${esc(r.slug)}) and follow only the official app link from there; bookmark it and never sign anything sent by DM.`,
+      '$0', '5 min', 0],
+    ['Day 1', `Fund the wallet with the plan deposit of ${money(fm.effCap)} plus a $${Math.max(1, Math.ceil(r.gas * 20))} gas buffer on ${esc(r.chain)}.`,
+      `${money(fm.effCap)} + ~$${r.gas.toFixed(2)} gas`, '5 min', 1],
+    ['Day 1', `${action} Assumed yield while farming: ${(r.yieldApy * 100).toFixed(1)}% APY for ${esc(r.category)} — an assumption, printed, at or under the T-bill rate.`,
+      `${money(fm.effCap)} at risk + ~$${(r.gas * 2).toFixed(2)} gas`, '15 min', 2],
+    [`Weekly ×${state.weeks}`, `Repeat one qualifying action every week for ${state.weeks} weeks — a small top-up, swap, borrow or vote — always from the same wallet so the activity reads as one farmer. In the same 10-minute sitting, do the risk check (step 6) and the points check (step 7).`,
+      `~$${r.gas.toFixed(2)} gas/week`, '10 min/week', state.weeks > 8 ? 8 : state.weeks],
+    ['Weekly', `Risk check: if TVL falls below ${money(r.tvl * (1 + exitPct / 100))} or withdrawals pause, stop adding and queue an exit; principal first, points second.`,
+      '$0 to check', 'included in step 5', 0],
+    ['Weekly', `Points check: read ${esc(r.name)}'s own points or rewards page and claim only through links the protocol itself publishes; never pay to claim, and screenshot balances monthly.`,
+      '$0 to check', 'included in step 5', 0],
+    [`Week ${state.weeks}`, 'Log the wallet, dates, amounts and transaction hashes, then unwind in reverse order and move the funds back to cold storage; keep gas aside for a later claim transaction.',
+      `~$${r.gas.toFixed(2)} exit gas`, '10 min', 1],
+  ];
+  const farmPlan = `<table class="ev plan"><tr><th>STEP</th><th>WHEN</th><th>WHAT TO DO</th>
+    <th class="num">COST</th><th class="num">HANDS-ON</th><th class="num">TX</th></tr>
+    ${planRows.map((p, i) => `<tr><td><b>${i + 1}</b></td><td>${p[0]}</td><td>${p[1]}</td>
+      <td class="num">${p[2]}</td><td class="num">${p[3]}</td><td class="num">${p[4]}</td></tr>`).join('')}
+    </table>
+    <p class="note">Total modelled cost ${money(fm.fees)} (gas ${money(fm.gasFees)} + swap ${money(fm.swapFees)})
+    and ${fm.hours.toFixed(2)} hands-on hours over ${state.weeks} weeks. No airdrop is promised:
+    ${esc(r.name)} records no token in the snapshot, which is not proof it has none or will issue one.</p>`;
+  return `<button class="back" id="back">← Back to board</button>
+  <div class="dhead"><div><h2>${esc(r.name)}${badge}</h2>
+  <div class="sub2">#${r.rank} of ${R.rows.length} by implied value · rank ${r.rankLo}–${r.rankHi} in 200 bootstrap refits ·
+  ${esc(r.category)} · ${esc(r.chains.join(', '))} · records no token · age ${age(r.ageDays)} · 7-day TVL ${pct(r.change7d)}</div></div>
+  <div class="impliedbox"><div class="k">IMPLIED VALUE</div><div class="v">${money(r.implied)}</div>
+  <div class="d">if it launches ${money(r.ifLaunch)} × odds ${Math.round(r.odds * 100)}%<br>
+  P25–P75 ${money(r.lo50)}–${money(r.hi50)} · P10–P90 ${money(r.lo80)}–${money(r.hi80)}<br>
+  ✓ recomputed in browser · checksum ${R.meta.checksum}</div></div></div>
+  <div class="grid2">
+    <section class="panel"><h3>HOW THE FIGURE IS MADE</h3><div class="big">TVL → size curve → category → odds</div>${howMade}</section>
+    <section class="panel"><h3>NEAREST PRICED PEERS</h3><div class="big">What the market pays for protocols like this</div>${peers}</section>
   </div>
-  <h3>How the number is made</h3>
-  <p>Size curve fitted on ${R.accounting.comps} priced comps gives ×${r.multiple.toFixed(3)} of TVL at this size,
-  adjusted by the shrunk ${esc(r.category)} category offset. Token odds come from the peer model (age, size, growth,
-  category). Implied value is the product; the range is the walk-forward residual band, measured
-  ${R.rangeHonesty.measured50}% / ${R.rangeHonesty.measured80}% against its stated 50% / 80%.</p>
-  <h3>Nearest priced peers</h3>
-  <table class="ev"><tr><th>PEER</th><th class="num">TVL</th><th class="num">MARKET CAP</th><th class="num">MULTIPLE</th></tr>
-  ${r.peers.map((p) => `<tr><td>${esc(p.name)}</td><td class="num">${money(p.tvl)}</td><td class="num">${money(p.mcap)}</td><td class="num">×${p.multiple.toFixed(3)}</td></tr>`).join('')}</table>
-  <h3>Farm plan · <span class="${vClass(fm.verdict)}">${fm.verdict}</span></h3>
-  <p>Plan cap ${money(state.cap)}, drop share ${state.drop.toFixed(1)}%, horizon ${state.weeks} weeks:
-  expected drop ${money(fm.drop)} minus gas ${money(fm.gasFees)} (14 tx × $${r.gas.toFixed(2)} on ${esc(r.chain)}),
-  swap/conversion ${money(fm.swapFees)} (${r.swapBps} bps round trip) = net of fees <b>${money(fm.net)}</b>
-  (<b>${money(fm.perHour)}/hour</b> hands-on). Charge net carry ${money(fm.carry)}
-  (T-bill ${(R.meta.plan.tbill * 100).toFixed(1)}% = ${money(fm.carryGross)} forgone, minus assumed deposit yield
-  ${(r.yieldApy * 100).toFixed(1)}% APY = ${money(fm.yieldEarned)} earned while farming) and the plan nets
-  <b>${money(fm.netAfterCarry)}</b>. Worth farming needs that to clear $${R.meta.plan.hurdlePerHour}/hour;
-  Marginal only covers gas+swap. Change the plan controls on the board and this verdict moves with them.</p>
-  <ol>${r.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
-  </section>`;
+  <div class="grid2">
+    <section class="panel"><h3>ON THE SIZE CURVE</h3><div class="big">Fitted cap against the ${a.comps} priced comps</div>${scatter(r)}
+    <p class="note">Each dot is a priced comp's actual market cap at its TVL. The line is this protocol's fitted
+    curve (category offset included); the band is the leave-one-out P25–P75 residual range, measured
+    ${R.rangeHonesty.measured50}% walk-forward. The ring is if-it-launches, the filled dot implied value after odds.</p></section>
+    <section class="panel"><h3>FARM VERDICT</h3>${farmVerdict}</section>
+  </div>
+  <section class="panel" style="margin-top:7px"><h3>FARM PLAN — 8 STEPS</h3>
+  <div class="big">Costed on ${esc(r.chain)}, its cheapest chain ($${r.gas.toFixed(2)} per transaction)</div>${farmPlan}</section>`;
 }
 
 function ledger() {

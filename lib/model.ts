@@ -383,10 +383,12 @@ export function buildRadar(snap: Snapshot) {
   const huberEv = evalValue(vTerms, true);
   const valueFit = fitValue(comps, vTerms, asOf, placebo);
   // leave-one-out residuals of the kept model: the honest miss distribution
-  const looErr = comps.map((p, i) => {
+  const looPred = comps.map((p, i) => {
     const train = comps.filter((_, j) => j !== i);
-    return Math.log10(p.mcap_usd!) - predictLogCap(fitValue(train, vTerms, asOf, placebo), p, asOf, placebo);
+    return Math.pow(10, predictLogCap(fitValue(train, vTerms, asOf, placebo), p, asOf, placebo));
   });
+  const looErr = comps.map((p, i) => Math.log10(p.mcap_usd!) - Math.log10(looPred[i]!));
+  const looBySlug = new Map(comps.map((p, i) => [p.slug, looPred[i]!]));
   const wfErr = vWfTest.map((p) =>
     Math.log10(p.mcap_usd!) - predictLogCap(fitValue(vWfTrain, vTerms, asOf, placebo), p, asOf, placebo));
   const band = {
@@ -444,10 +446,18 @@ export function buildRadar(snap: Snapshot) {
     const gas = gasOf(p);
     const fm = farmMath(p.tvl_usd, ifLaunch, odds, gas, PLAN.cap, PLAN.dropShare, PLAN.horizonWeeks, p.category);
     const tier = watch.has(p.slug) ? 'watchlist' : p.tvl_usd >= floor ? 'off-list' : 'early';
-    const peersNear = [...comps]
-      .sort((a, b) => Math.abs(Math.log(a.tvl_usd / p.tvl_usd)) - Math.abs(Math.log(b.tvl_usd / p.tvl_usd)))
-      .slice(0, 4)
-      .map((c) => ({ name: c.name, tvl: c.tvl_usd, mcap: c.mcap_usd, multiple: (c.mcap_usd ?? 0) / c.tvl_usd }));
+    // nearest priced peers: log-TVL distance, same category counts closer;
+    // held-out model is the leave-one-out prediction (comp never in its fit)
+    const dist = (c: Protocol) => Math.abs(Math.log(c.tvl_usd / p.tvl_usd)) +
+      ((c.category ?? '—') === (p.category ?? '—') ? 0 : 0.35);
+    const peersNear = [...comps].sort((a, b) => dist(a) - dist(b)).slice(0, 6)
+      .map((c) => {
+        const loo = looBySlug.get(c.slug) ?? 0;
+        return { name: c.name, category: c.category ?? '—', tvl: c.tvl_usd, mcap: c.mcap_usd,
+          multiple: (c.mcap_usd ?? 0) / c.tvl_usd, looCap: loo,
+          miss: Math.max(loo / (c.mcap_usd ?? 1), (c.mcap_usd ?? 1) / loo),
+          over: loo > (c.mcap_usd ?? 0), dist: dist(c) };
+      });
     return {
       slug: p.slug, name: p.name, category: p.category ?? '—', chains: p.chains,
       tvl: p.tvl_usd, change7d: p.change_7d, ageDays: ageDays(p, asOf), tier,
