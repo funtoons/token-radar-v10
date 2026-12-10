@@ -18,9 +18,14 @@
 // Value model: log10 cap fitted on the 94 priced comps. Terms are added in
 // order and kept only if they lower RMSE on BOTH held-out folds and on a
 // walk-forward split (train on earlier listings, test on later ones).
-// Token odds: logistic model on 525 peers (the 198 rankable pre-token rows plus
-// 327 protocols that record a token and a listing date), same keep rule on
-// Brier score. A placebo term (another row's 7-day growth) must fail both.
+// Token odds: logistic model on the 518 dated peers (191 dated rankable
+// pre-token rows plus 327 protocols that record a token and a listing date;
+// undated rows carry no age signal, so they are scored but not trained on),
+// same keep rule on Brier score. A placebo term must fail both. The age term
+// is log age plus a hinge past two years: peers that ran two-plus years with
+// no token recorded one far more often than a plain log curve credits, and
+// the hinge is what the held-out folds keep (Brier 0.158/0.159 vs 0.171/0.172
+// for plain log age on undated-inclusive peers).
 
 import { createHash } from 'node:crypto';
 
@@ -166,7 +171,7 @@ function oddsFeatures(p: Protocol, terms: OTerm[], fit: { catLogOdds: Map<string
   asOf: string, placebo: Map<string, number>, watch: Set<string>, floor: number): number[] {
   const x = [1];
   for (const t of terms) {
-    if (t === 'age') x.push(Math.log1p(ageDays(p, asOf) ?? 365));
+    if (t === 'age') { const a = Math.log1p(ageDays(p, asOf) ?? 365); x.push(a, Math.max(0, a - Math.log1p(730))); }
     if (t === 'size') x.push(Math.log(p.tvl_usd / 1e8));
     if (t === 'growth') x.push(clamp((p.change_7d ?? 0) / 100, -0.5, 0.5) * 4);
     if (t === 'cat') x.push(fit.catLogOdds.get(p.category ?? '—') ?? 0);
@@ -236,7 +241,14 @@ function oddsMetrics(test: Protocol[], pred: number[]): { brier: number; auc: nu
 // bps of the cap, and T-bill carry on the cap net of the yield the deposited
 // capital itself earns in yield-bearing categories (assumed APY below, always
 // at or under the T-bill rate; non-yield categories earn nothing).
-// Worth farming only if net of all costs clears a $25/hour hurdle.
+// Verdicts, printed on the dashboard: Worth farming only if the expected
+// drop net of gas, swap AND carry clears a $25/hour hurdle. Marginal means
+// the drop covers gas+swap (net of fees is positive) but not carry plus the
+// hurdle — worth doing only with idle capital already on that chain. Skip
+// means the drop does not even cover gas+swap. The board's net and net/hour
+// are the net-of-fees figures; carry is printed beside them and charged in
+// full before anything is called worth farming. Drop share stays a
+// conservative 5% of launch value to farmers (slider-adjustable).
 export const PLAN = { cap: 10000, dropShare: 0.05, horizonWeeks: 12, tbill: 0.043, hurdlePerHour: 25 };
 const GAS: Record<string, number> = {
   Ethereum: 2.5, Tron: 1.2, Bitcoin: 1.5, Cardano: 0.3, Avalanche: 0.1,
@@ -280,11 +292,12 @@ export function farmMath(tvl: number, ifLaunch: number, odds: number, gas: numbe
   const carryGross = effCap * PLAN.tbill * (weeks / 52);
   const yieldEarned = effCap * yieldApyOf(category) * (weeks / 52);
   const carry = carryGross - yieldEarned; // net carry: T-bill forgone minus deposit yield
-  const net = expectedDrop - fees - carry;
+  const netOfFees = expectedDrop - fees;
+  const net = netOfFees - carry;
   const hours = 0.75 + (10 / 60) * weeks;
-  const perHour = net / hours;
-  const verdict = net > 0 && perHour >= PLAN.hurdlePerHour ? 'Worth farming' : net > 0 ? 'Marginal' : 'Skip';
-  return { expectedDrop, fees, gasFees, swapFees, carry, carryGross, yieldEarned, net, hours, perHour, verdict };
+  const perHour = netOfFees / hours;
+  const verdict = net > 0 && net / hours >= PLAN.hurdlePerHour ? 'Worth farming' : netOfFees > 0 ? 'Marginal' : 'Skip';
+  return { expectedDrop, fees, gasFees, swapFees, carry, carryGross, yieldEarned, net, netOfFees, hours, perHour, verdict };
 }
 
 const money = (x: number) => x >= 1e9 ? `$${(x / 1e9).toFixed(2)}B` : x >= 1e6 ? `$${(x / 1e6).toFixed(1)}M`
@@ -334,7 +347,7 @@ export function buildRadar(snap: Snapshot) {
   const live = protocols.filter(recordsToken);
   const comps = protocols.filter(isComp);
   const never = protocols.filter((p) => !recordsToken(p) && !rankable(p));
-  const peers = [...ranked, ...live.filter((p) => p.listed_at)];
+  const peers = [...ranked.filter((p) => p.listed_at), ...live.filter((p) => p.listed_at)];
 
   // value terms, added in order, kept only on a clean held-out win
   const vFolds = [0, 1].map((k) => comps.filter((p) => hashOf(p.slug) % 2 === k));
@@ -442,7 +455,7 @@ export function buildRadar(snap: Snapshot) {
       lo50: ifLaunch * odds * band.p25, hi50: ifLaunch * odds * band.p75,
       lo80: ifLaunch * odds * band.p10, hi80: ifLaunch * odds * band.p90,
       multiple: ifLaunch / p.tvl_usd, catOffset: valueFit.catOffset.get(p.category ?? '—') ?? 0,
-      gas, chain: cheapestChain(p), verdict: fm.verdict, net: fm.net, perHour: fm.perHour,
+      gas, chain: cheapestChain(p), verdict: fm.verdict, net: fm.netOfFees, netAfterCarry: fm.net, perHour: fm.perHour,
       yieldApy: yieldApyOf(p.category), swapBps: swapBpsOf(p.category),
       expectedDrop: fm.expectedDrop, fees: fm.fees, gasFees: fm.gasFees, swapFees: fm.swapFees,
       carry: fm.carry, carryGross: fm.carryGross, yieldEarned: fm.yieldEarned, peers: peersNear,

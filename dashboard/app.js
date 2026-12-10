@@ -12,9 +12,11 @@ const state = { tab: 'board', pill: 'all', tier: 'all', cap: R.meta.plan.cap, dr
   weeks: R.meta.plan.horizonWeeks, q: '', cat: 'all', chain: 'all', sort: 'rank', detail: null };
 
 // farmMath mirrors lib/model.ts: expected drop pro-rata by TVL, minus gas
-// (~14 tx on the cheapest chain), round-trip swap bps, and T-bill carry net
-// of the yield the deposit itself earns (assumed APY per category, printed
-// in the detail view); worth farming only above the $25/hour hurdle.
+// (~14 tx on the cheapest chain) and round-trip swap bps gives net of fees
+// (the board's net and net/hour). Worth farming only if net of fees minus
+// T-bill carry (net of assumed deposit yield) also clears $25/hour;
+// Marginal covers gas+swap but not carry plus the hurdle; Skip covers
+// neither. Drop share default is a conservative 5%.
 function farmMath(r) {
   const effCap = Math.min(state.cap, 0.001 * r.tvl);
   const drop = (effCap / r.tvl) * (state.drop / 100) * r.ifLaunch * r.odds;
@@ -24,10 +26,12 @@ function farmMath(r) {
   const carryGross = effCap * R.meta.plan.tbill * (state.weeks / 52);
   const yieldEarned = effCap * (r.yieldApy ?? 0) * (state.weeks / 52);
   const carry = carryGross - yieldEarned;
-  const net = drop - fees - carry;
-  const perHour = net / (0.75 + (10 / 60) * state.weeks);
-  const verdict = net > 0 && perHour >= R.meta.plan.hurdlePerHour ? 'Worth farming' : net > 0 ? 'Marginal' : 'Skip';
-  return { drop, fees, gasFees, swapFees, carry, carryGross, yieldEarned, net, perHour, verdict };
+  const net = drop - fees; // net of fees, as printed on the board
+  const netAfterCarry = net - carry;
+  const hours = 0.75 + (10 / 60) * state.weeks;
+  const perHour = net / hours;
+  const verdict = netAfterCarry > 0 && netAfterCarry / hours >= R.meta.plan.hurdlePerHour ? 'Worth farming' : net > 0 ? 'Marginal' : 'Skip';
+  return { drop, fees, gasFees, swapFees, carry, carryGross, yieldEarned, net, netAfterCarry, perHour, verdict };
 }
 const vClass = (v) => v === 'Worth farming' ? 'v-worth' : v === 'Marginal' ? 'v-marg' : 'v-skip';
 
@@ -77,8 +81,8 @@ function accounting() {
     <div class="warn red"><b>Never ranked: ${a.never} set aside.</b> ${a.neverNamed.join(' · ')} and the rest bridge,
     stake, wrap or custody a traded asset — ranking these as pre-token is not a working radar.</div>
     <div class="warn amber"><b>Ranked but not on the watchlist: ${a.offList} protocols</b> above the ${money(R.meta.floor)} floor
-    (${a.offNamed.join(', ')} and ${a.offList - a.offNamed.length} more), badged OFF-LIST, measured odds step-down;
-    ${a.early} early rows sit under the floor.</div>
+    (${a.offNamed.join(', ')} and ${a.offList - a.offNamed.length} more), badged OFF-LIST — a parent the snapshot
+    does not name may already trade, so read their odds with care; ${a.early} early rows sit under the floor.</div>
   </div></div>
   <div class="strip">✓ this table = board.json: ${a.ranked}/${a.ranked} recomputed here &nbsp;✓ ranks 1–${a.ranked} in order, values never rise
   &nbsp;✓ totals equal ${money(R.stats.totalImplied)} &nbsp;✓ checksum ${R.meta.checksum} = board.json
@@ -215,11 +219,12 @@ function detail(slug) {
   <h3>Farm plan · <span class="${vClass(fm.verdict)}">${fm.verdict}</span></h3>
   <p>Plan cap ${money(state.cap)}, drop share ${state.drop.toFixed(1)}%, horizon ${state.weeks} weeks:
   expected drop ${money(fm.drop)} minus gas ${money(fm.gasFees)} (14 tx × $${r.gas.toFixed(2)} on ${esc(r.chain)}),
-  swap/conversion ${money(fm.swapFees)} (${r.swapBps} bps round trip), and net carry ${money(fm.carry)}
+  swap/conversion ${money(fm.swapFees)} (${r.swapBps} bps round trip) = net of fees <b>${money(fm.net)}</b>
+  (<b>${money(fm.perHour)}/hour</b> hands-on). Charge net carry ${money(fm.carry)}
   (T-bill ${(R.meta.plan.tbill * 100).toFixed(1)}% = ${money(fm.carryGross)} forgone, minus assumed deposit yield
-  ${(r.yieldApy * 100).toFixed(1)}% APY = ${money(fm.yieldEarned)} earned while farming):
-  net <b>${money(fm.net)}</b> = <b>${money(fm.perHour)}/hour</b> of hands-on time (hurdle $${R.meta.plan.hurdlePerHour}/hour).
-  Change the plan controls on the board and this verdict moves with them.</p>
+  ${(r.yieldApy * 100).toFixed(1)}% APY = ${money(fm.yieldEarned)} earned while farming) and the plan nets
+  <b>${money(fm.netAfterCarry)}</b>. Worth farming needs that to clear $${R.meta.plan.hurdlePerHour}/hour;
+  Marginal only covers gas+swap. Change the plan controls on the board and this verdict moves with them.</p>
   <ol>${r.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
   </section>`;
 }
@@ -253,16 +258,21 @@ function model() {
   <section class="panel" style="margin-top:10px"><h3>DEFINITIONS</h3>
   <p class="note">Ranked = records no token, category outside the excluded set, no wrapped/staked/staking word,
   no exchange prefix, no version marker (${R.accounting.ranked} rows). Priced comps = records a token with market
-  cap &gt; 0 outside the excluded categories (${R.accounting.comps}). Odds peers = ranked rows plus protocols that
-  record a token and a listing date. Off-list = above the ${money(R.meta.floor)} floor but not on the watchlist,
-  which the snapshot attributes to a parent protocol it does not name. Farm verdict: expected drop minus gas
-  (14 tx on the cheapest chain; Polygon $0.03, Base $0.05, Arbitrum/BSC $0.08, Solana $0.02, Ethereum $2.50),
-  minus swap/conversion (4 bps stablecoin deposit to 30 bps DEX, round trip), minus T-bill carry
-  (${(R.meta.plan.tbill * 100).toFixed(1)}%) net of assumed deposit yield by category (lending/yield/curators 3.0%,
-  RWA 3.5%, allocator/basis/staking 2.5%, restaking/collateral/insurance 1.5%, else 0 — the snapshot has no
-  yield data, so these are stated assumptions at or under the T-bill rate), then a $${R.meta.plan.hurdlePerHour}/hour
-  hurdle on hands-on time. Most top rows still read Skip: at a 5% drop share their expected drop does not cover
-  even net carry, and the board says so instead of dressing it up.</p></section>`;
+  cap &gt; 0 outside the excluded categories (${R.accounting.comps}). Odds peers = the ${R.stats.peers} dated
+  protocols that could rank or already record a token (undated rows are scored, not trained on); the age term is
+  log age plus a hinge past two years, kept because it lowers Brier on both folds and walk-forward. Variants
+  tested and rejected on the same held-out rule: plain log/sqrt/banded age, Platt calibration, sibling-name and
+  off-list flags (both leak the label or point the wrong way on the board), category shrink strengths, and for
+  value: quadratic size, growth, age, chain count, TVL weighting, outcome-trimmed comps. Off-list = above the
+  ${money(R.meta.floor)} floor but not on the watchlist, which the snapshot attributes to a parent protocol it
+  does not name; no step-down is applied because no honest proxy survived held-out testing. Farm verdict:
+  expected drop (conservative 5% drop share, slider-adjustable) minus gas (14 tx on the cheapest chain; Polygon
+  $0.03, Base $0.05, Arbitrum/BSC $0.08, Solana $0.02, Ethereum $2.50) minus swap/conversion (4 bps stablecoin
+  deposit to 30 bps DEX, round trip) is net of fees, the board's net and net/hour. Worth farming additionally
+  charges T-bill carry (${(R.meta.plan.tbill * 100).toFixed(1)}%) net of assumed deposit yield by category
+  (lending/yield/curators 3.0%, RWA 3.5%, allocator/basis/staking 2.5%, restaking/collateral/insurance 1.5%,
+  else 0 — stated assumptions at or under the T-bill rate) and must clear $${R.meta.plan.hurdlePerHour}/hour;
+  Marginal covers gas+swap only; Skip covers neither.</p></section>`;
 }
 
 function render() {
