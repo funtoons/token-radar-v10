@@ -27,8 +27,8 @@ const vClass = (v) => v === 'Worth farming' ? 'v-worth' : v === 'Marginal' ? 'v-
 
 function header() {
   $('#top').innerHTML = `<div><h1>◎ Token Launch Radar</h1>
-    <div class="sub">Pre-token protocols ranked by what their launch would be worth if the record stayed as it is —
-    and what to do about each one. A protocol here <b>records no token</b> in the snapshot; that is not proof it has none.</div></div>
+    <div class="sub">Pre-token protocols ranked by launch value if the record stayed — and what to do about each.
+    <b>Records no token</b> in the snapshot is not proof it has none.</div></div>
     <div class="meta">DefiLlama snapshot <b>${R.meta.asOf}</b> · ${R.meta.total} protocols ≥ $5M TVL<br>
     Model refitted from this snapshot · checksum <b>${R.meta.checksum}</b></div>`;
   $('#foot').textContent = `Implied value is this entry's own claim, not make.fun's. Snapshot ${R.meta.asOf}, ` +
@@ -40,16 +40,15 @@ function stats() {
   const s = R.stats, a = R.accounting;
   const card = (k, v, d) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div><div class="d">${d}</div></div>`;
   return `<section class="stats">
-    ${card('OUT-OF-SAMPLE MISS', `×${s.wfMiss.toFixed(2)}`, `walk-forward median · flat ×${s.flatWfMiss.toFixed(2)} · leave-one-out ×${s.looMiss.toFixed(2)}`)}
-    ${card('RANGE HONESTY', `${R.rangeHonesty.measured50}% / ${R.rangeHonesty.measured80}%`, `printed 50% / 80% bands, measured walk-forward`)}
-    ${card('TOKEN ODDS · BRIER', `${s.brier[0].toFixed(3)} / ${s.brier[1].toFixed(3)}`, `base rate ${s.baseRate.toFixed(3)} · AUC ${s.auc[0].toFixed(3)} / ${s.auc[1].toFixed(3)}`)}
-    ${card('TERMS SURVIVED', `${s.valueKept}/${s.valueCandidates} · ${s.oddsKept}/${s.oddsCandidates}`, 'value · odds — each kept only if it won held-out; placebos rejected')}
-    ${card('WORTH FARMING', `${s.verdictCounts.worth} of ${s.ranked}`, `clears T-bill carry + $${R.meta.plan.hurdlePerHour}/hr · ${s.verdictCounts.marginal} marginal, ${s.verdictCounts.skip} skip`)}
+    ${card('OUT-OF-SAMPLE MISS', `×${s.wfMiss.toFixed(2)}`, `WF median · flat ×${s.flatWfMiss.toFixed(2)} · LOO ×${s.looMiss.toFixed(2)}`)}
+    ${card('RANGE HONESTY', `${R.rangeHonesty.measured50}% / ${R.rangeHonesty.measured80}%`, `printed 50/80 bands, measured WF`)}
+    ${card('TOKEN ODDS · BRIER', `${s.brier[0].toFixed(3)} / ${s.brier[1].toFixed(3)}`, `base ${s.baseRate.toFixed(3)} · AUC ${s.auc[0].toFixed(3)}/${s.auc[1].toFixed(3)}`)}
+    ${card('TERMS SURVIVED', `${s.valueKept}/${s.valueCandidates} · ${s.oddsKept}/${s.oddsCandidates}`, 'value · odds — held-out wins only')}
+    ${card('WORTH FARMING', `${s.verdictCounts.worth} of ${s.ranked}`, `clears carry + $${R.meta.plan.hurdlePerHour}/hr · ${s.verdictCounts.marginal} marginal`)}
     ${card('WATCHLIST COVERED', `${a.watchlist}/40`, `+${a.ranked - a.watchlist} pre-token rows beyond the list`)}
   </section>
   <p class="formula"><b>Implied value = if-it-launches value</b> (TVL × fitted multiple from ${a.comps} priced comps)
-  <b>× token odds</b> (from how long peers ran before recording one). Every coefficient is fitted on this snapshot
-  and tested held-out; no name is hardcoded.</p>`;
+  <b>× token odds</b> (how long peers ran before recording one). Every coefficient fitted on this snapshot, tested held-out; no name hardcoded.</p>`;
 }
 
 function accounting() {
@@ -69,10 +68,10 @@ function accounting() {
     </div></section>
   <div>
     <div class="warn red"><b>Never ranked: ${a.never} set aside.</b> ${a.neverNamed.join(' · ')} and the rest bridge,
-    stake, wrap or custody a traded asset. A board ranking these traded tokens as pre-token is not a working radar.</div>
+    stake, wrap or custody a traded asset — ranking these as pre-token is not a working radar.</div>
     <div class="warn amber"><b>Ranked but not on the watchlist: ${a.offList} protocols</b> above the ${money(R.meta.floor)} floor
-    (${a.offNamed.join(', ')} and ${a.offList - a.offNamed.length} more). Same size curve, badged OFF-LIST, with a measured
-    odds step-down; the ${a.early} early protocols are the pre-token rows under the floor.</div>
+    (${a.offNamed.join(', ')} and ${a.offList - a.offNamed.length} more), badged OFF-LIST, measured odds step-down;
+    ${a.early} early rows sit under the floor.</div>
   </div></div>
   <div class="strip">✓ this table = board.json: ${a.ranked}/${a.ranked} recomputed here &nbsp;✓ ranks 1–${a.ranked} in order, values never rise
   &nbsp;✓ totals equal ${money(R.stats.totalImplied)} &nbsp;✓ checksum ${R.meta.checksum} = board.json
@@ -93,26 +92,22 @@ function evidence() {
   return `<div class="grid3">
   <section class="panel"><h3>VALUE MODEL · TERMS ADDED IN ORDER</h3><div class="big">Held-out RMSE (log<sub>10</sub> cap) and median miss</div>
     <table class="ev"><tr><th>TERM</th><th class="num">2-FOLD RMSE</th><th class="num">WALK-FWD</th><th></th></tr>${vRows}</table>
-    <p class="note">Fit on ${a.comps} priced comps (market cap observed; category not Bridge, Canonical Bridge, Liquid
-    Staking, Liquid Restaking, Restaked BTC or CEX): comps must resemble the board — bridge and exchange tokens are
-    priced in another regime and never rank. A term survives only if it lowers RMSE on both folds and the
-    walk-forward median miss.
-    Huber-robust refit: walk-forward ×${R.huber.wf.miss.toFixed(2)} median miss, printed for comparison, not used.</p></section>
+    <p class="note">${a.comps} priced comps (cap observed; not Bridge/Canonical Bridge/Liquid Staking/Liquid
+    Restaking/Restaked BTC/CEX — another regime, never ranked). Kept only if RMSE falls on both folds + WF miss.
+    Huber ×${R.huber.wf.miss.toFixed(2)} printed, not used.</p></section>
   <section class="panel"><h3>TOKEN ODDS · TERMS ADDED IN ORDER</h3><div class="big">Brier and AUC (lower Brier is better)</div>
     <table class="ev"><tr><th>TERM</th><th class="num">BRIER</th><th class="num">AUC</th><th class="num">WALK-FWD BRIER (AUC)</th><th></th></tr>${oRows}</table>
-    <p class="note">${R.stats.peers} peers that could rank or already record a token
-    with a listing date — the record of how long peers ran before recording one (base rate ${(R.stats.baseRate * 100).toFixed(0)}%).
-    A term survives only if Brier falls on both folds and walk-forward.</p></section>
+    <p class="note">${R.stats.peers} peers that could rank or record a token with a listing date (base rate
+    ${(R.stats.baseRate * 100).toFixed(0)}%). A term survives only if Brier falls on both folds and walk-forward.</p></section>
   <section class="panel"><h3>RANGE HONESTY · FITTED SIZE CURVE</h3><div class="big">Do the printed bands say what they say?</div>
     <table class="ev"><tr><th>BAND</th><th class="num">STATED</th><th class="num">MEASURED</th></tr>
     <tr><td>P25–P75</td><td class="num">50%</td><td class="num">${rh.measured50}% walk-forward</td></tr>
     <tr><td>P10–P90</td><td class="num">80%</td><td class="num">${rh.measured80}% walk-forward</td></tr>
     <tr><td>Within ×3 of cap</td><td class="num">—</td><td class="num">${rh.within3x}% leave-one-out</td></tr></table>
-    <p class="note">Multiple ×${(Math.pow(10, R.coef.intercept) / 1e8).toFixed(3)} at $100M TVL · size slope ${R.coef.size.toFixed(3)}
-    · intercept ${R.coef.intercept.toFixed(3)} (200 bootstrap refits for rank ranges).</p>
-    <p class="note"><b>Reading it:</b> the size curve is the signal — growth and age were tested and did not earn their
-    place, so the board does not pretend they price a launch. The bands are honest but wide: a ×${R.stats.wfMiss.toFixed(2)}
-    median miss is what the snapshot supports, and every row shows its range rather than hiding it.</p></section>
+    <p class="note">Multiple ×${(Math.pow(10, R.coef.intercept) / 1e8).toFixed(3)} at $100M TVL · slope ${R.coef.size.toFixed(3)}
+    · intercept ${R.coef.intercept.toFixed(3)} · 200 bootstrap refits for rank ranges.
+    <b>Reading it:</b> size is the signal — growth and age did not earn their place, so the board does not pretend
+    they price a launch. Bands are honest but wide (×${R.stats.wfMiss.toFixed(2)} median miss); every row shows its range.</p></section>
   </div>`;
 }
 
